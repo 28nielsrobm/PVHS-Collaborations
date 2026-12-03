@@ -52,4 +52,4 @@ Connections use a 3-step manual handshake between a **Host** and each **Guest**.
 
 #### License
 
-Free to use, modify, and share for personal and educational projects.
+Free to use, modify, and share for any projects. I would prefer if it was small scale, as that is it's intended purpose. (Schools might discover it if it gets too popular and take it down).
