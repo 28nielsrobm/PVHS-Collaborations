@@ -85,6 +85,27 @@
     return shareUrl.toString()
   }
 
+  async function copyOutputLink(successMessage) {
+    if (!outBox.value) return false
+    try {
+      await navigator.clipboard.writeText(outBox.value)
+      setStatus(successMessage)
+      return true
+    } catch {
+      try {
+        outBox.focus()
+        outBox.select()
+        const ok = document.execCommand('copy')
+        window.getSelection()?.removeAllRanges()
+        if (ok) {
+          setStatus(successMessage)
+          return true
+        }
+      } catch {}
+    }
+    return false
+  }
+
   document.getElementById('toggle-btn').onclick = (e) => {
     const hidden = panel.style.display === 'none'
     panel.style.display = hidden ? 'flex' : 'none'
@@ -96,13 +117,8 @@
       setStatus('Generate a link first.')
       return
     }
-    try {
-      await navigator.clipboard.writeText(outBox.value)
-    } catch {
-      outBox.select()
-      document.execCommand('copy')
-    }
-    setStatus('Share link copied! Send it to your peer.')
+    const copied = await copyOutputLink('Share link copied! Send it to your peer.')
+    if (!copied) setStatus('Could not auto-copy. Please copy the link manually.')
   }
 
   function updateCount() {
@@ -151,12 +167,15 @@
 
   function gatherCode(pc, label) {
     let done = false
-    const finish = () => {
+    const finish = async () => {
       if (done) return
       done = true
       const code = btoa(JSON.stringify(pc.localDescription))
       outBox.value = buildShareLink(code)
-      setStatus(`${label} ready! Copy the share link and send it.`)
+      const copied = await copyOutputLink(`${label} ready & copied to clipboard! Send it to your peer.`)
+      if (!copied) {
+        setStatus(`${label} ready! Click "Copy Share Link" to copy it.`)
+      }
     }
     pc.onicecandidate = (e) => {
       if (!e.candidate) finish()
