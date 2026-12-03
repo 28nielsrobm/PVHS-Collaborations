@@ -39,20 +39,20 @@
   <div id="panel">
     <div class="row">
       <input id="name" placeholder="Your name" value="Student" style="max-width:150px;" />
-      <button id="host-invite">1. Host: New Invite Code</button>
-      <button class="secondary" id="copy-btn">Copy My Code</button>
+      <button id="host-invite">1. Host: New Invite Link</button>
       <button class="secondary" id="copy-link-btn">Copy Share Link</button>
       <span id="status"></span>
     </div>
-    <textarea id="out" readonly placeholder="Your generated invite or reply code appears here..."></textarea>
-    <span id="link-help">Share links open this page with the code prefilled. Links may still be long; shortening them further requires a link-shortening service.</span>
+    <textarea id="out" readonly placeholder="Your generated invite or reply link appears here..."></textarea>
+    <span id="link-help">Only share links are used to join or reply. Links can still be long; shortening them further requires a link-shortening service.</span>
     <div class="row">
-      <textarea id="in" style="flex:1;" placeholder="2. Paste a friend's invite/reply code or share link here..."></textarea>
+      <textarea id="in" style="flex:1;" placeholder="2. Paste a friend's invite or reply link here..."></textarea>
       <button id="connect">3. Accept / Connect</button>
     </div>
   </div>
 
   <div id="messages"></div>
+
   <form id="form">
     <input id="msg" placeholder="Type a message..." autocomplete="off" required />
     <button type="submit">Send</button>
@@ -73,39 +73,28 @@
       statusEl.textContent = txt
     }
 
+    function buildShareLink(code) {
+      const shareUrl = new URL(window.location.href)
+      shareUrl.hash = new URLSearchParams({ code }).toString()
+      return shareUrl.toString()
+    }
+
     document.getElementById('toggle-btn').onclick = (e) => {
       const hidden = panel.style.display === 'none'
       panel.style.display = hidden ? 'flex' : 'none'
       e.target.textContent = hidden ? 'Hide Setup' : 'Show Setup'
     }
 
-    document.getElementById('copy-btn').onclick = async () => {
-      if (!outBox.value) return
+    document.getElementById('copy-link-btn').onclick = async () => {
+      if (!outBox.value) {
+        setStatus('Generate a link first.')
+        return
+      }
       try {
         await navigator.clipboard.writeText(outBox.value)
       } catch {
         outBox.select()
         document.execCommand('copy')
-      }
-      setStatus('Copied code to clipboard!')
-    }
-
-    document.getElementById('copy-link-btn').onclick = async () => {
-      if (!outBox.value) {
-        setStatus('Generate a code first.')
-        return
-      }
-      const shareUrl = new URL(window.location.href)
-      shareUrl.hash = new URLSearchParams({ code: outBox.value }).toString()
-      try {
-        await navigator.clipboard.writeText(shareUrl.toString())
-      } catch {
-        const temp = document.createElement('textarea')
-        temp.value = shareUrl.toString()
-        document.body.appendChild(temp)
-        temp.select()
-        document.execCommand('copy')
-        temp.remove()
       }
       setStatus('Share link copied! Send it to your peer.')
     }
@@ -159,8 +148,9 @@
       const finish = () => {
         if (done) return
         done = true
-        outBox.value = btoa(JSON.stringify(pc.localDescription))
-        setStatus(`${label} ready! Copy the code or share link and send it.`)
+        const code = btoa(JSON.stringify(pc.localDescription))
+        outBox.value = buildShareLink(code)
+        setStatus(`${label} ready! Copy the share link and send it.`)
       }
       pc.onicecandidate = (e) => {
         if (!e.candidate) finish()
@@ -168,43 +158,47 @@
       setTimeout(finish, 800)
     }
 
-    function codeFromInput(value) {
+    function codeFromLink(value) {
       const trimmed = value.trim()
-      if (/^https?:\/\//i.test(trimmed)) {
-        const url = new URL(trimmed)
-        const code = new URLSearchParams(url.hash.slice(1)).get('code')
-        if (!code) throw new Error('No code in share link')
-        return code
+      if (!trimmed) return ''
+      const url = new URL(trimmed)
+      if (!/^https?:$/i.test(url.protocol)) {
+        throw new Error('Link must start with http:// or https://')
       }
-      return trimmed
+      const code = new URLSearchParams(url.hash.slice(1)).get('code')
+      if (!code) {
+        throw new Error('No code in share link')
+      }
+      return code
     }
 
-    // Host creates an invite code for one friend
+    // Host creates an invite link for one friend
     document.getElementById('host-invite').onclick = async () => {
-      setStatus('Generating invite...')
+      setStatus('Generating invite link...')
       const pc = new RTCPeerConnection({ iceServers: [] })
       pendingHostPC = pc
       bindChannel(pc.createDataChannel('chat'))
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
-      gatherCode(pc, 'Invite code')
+      gatherCode(pc, 'Invite link')
     }
 
-    // Guest accepts invite OR Host finishes connection with reply code/link
+    // Guest accepts invite OR Host finishes connection with reply link
     document.getElementById('connect').onclick = async () => {
       try {
-        const raw = codeFromInput(inBox.value)
+        const raw = codeFromLink(inBox.value)
         if (!raw) return
         const desc = JSON.parse(atob(raw))
         inBox.value = ''
+
         if (desc.type === 'offer') {
-          setStatus('Generating reply...')
+          setStatus('Generating reply link...')
           const pc = new RTCPeerConnection({ iceServers: [] })
           pc.ondatachannel = (e) => bindChannel(e.channel)
           await pc.setRemoteDescription(desc)
           const answer = await pc.createAnswer()
           await pc.setLocalDescription(answer)
-          gatherCode(pc, 'Reply code')
+          gatherCode(pc, 'Reply link')
         } else if (desc.type === 'answer' && pendingHostPC) {
           await pendingHostPC.setRemoteDescription(desc)
           pendingHostPC = null
@@ -214,15 +208,15 @@
           setStatus('No matching invite is waiting for this reply.')
         }
       } catch (err) {
-        setStatus('Invalid code or share link. Make sure it is complete.')
+        setStatus('Invalid share link. Paste a complete invite or reply URL.')
       }
     }
 
-    // A share URL puts its code into the input. The user still confirms the connection.
+    // Load full share URL into the input box so only URLs are handled
     const startupCode = new URLSearchParams(window.location.hash.slice(1)).get('code')
     if (startupCode) {
-      inBox.value = startupCode
-      setStatus('Invite loaded from link. Click Accept / Connect to continue.')
+      inBox.value = buildShareLink(startupCode)
+      setStatus('Invite link loaded. Click Accept / Connect to continue.')
     }
 
     document.getElementById('form').onsubmit = (e) => {
