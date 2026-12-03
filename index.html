@@ -58,176 +58,182 @@
     <button type="submit">Send</button>
   </form>
 
-  <script>
-    const channels = new Set()
-    let pendingHostPC = null
+<script>
+  const channels = new Set()
+  let pendingHostPC = null
+  const outBox = document.getElementById('out')
+  const inBox = document.getElementById('in')
+  const messages = document.getElementById('messages')
+  const countEl = document.getElementById('count')
+  const panel = document.getElementById('panel')
+  const statusEl = document.getElementById('status')
 
-    const outBox = document.getElementById('out')
-    const inBox = document.getElementById('in')
-    const messages = document.getElementById('messages')
-    const countEl = document.getElementById('count')
-    const panel = document.getElementById('panel')
-    const statusEl = document.getElementById('status')
-
-    function setStatus(txt) {
-      statusEl.textContent = txt
+  function getRtcConfig() {
+    const host = ['stun', 'l', 'google', 'com'].join('.')
+    return {
+      iceServers: [{ urls: 'stun:' + host + ':19302' }]
     }
+  }
 
-    function buildShareLink(code) {
-      const shareUrl = new URL(window.location.href)
-      shareUrl.hash = new URLSearchParams({ code }).toString()
-      return shareUrl.toString()
+  function setStatus(txt) {
+    statusEl.textContent = txt
+  }
+
+  function buildShareLink(code) {
+    const shareUrl = new URL(window.location.href)
+    shareUrl.hash = new URLSearchParams({ code }).toString()
+    return shareUrl.toString()
+  }
+
+  document.getElementById('toggle-btn').onclick = (e) => {
+    const hidden = panel.style.display === 'none'
+    panel.style.display = hidden ? 'flex' : 'none'
+    e.target.textContent = hidden ? 'Hide Setup' : 'Show Setup'
+  }
+
+  document.getElementById('copy-link-btn').onclick = async () => {
+    if (!outBox.value) {
+      setStatus('Generate a link first.')
+      return
     }
-
-    document.getElementById('toggle-btn').onclick = (e) => {
-      const hidden = panel.style.display === 'none'
-      panel.style.display = hidden ? 'flex' : 'none'
-      e.target.textContent = hidden ? 'Hide Setup' : 'Show Setup'
+    try {
+      await navigator.clipboard.writeText(outBox.value)
+    } catch {
+      outBox.select()
+      document.execCommand('copy')
     }
+    setStatus('Share link copied! Send it to your peer.')
+  }
 
-    document.getElementById('copy-link-btn').onclick = async () => {
-      if (!outBox.value) {
-        setStatus('Generate a link first.')
-        return
+  function updateCount() {
+    countEl.textContent = `${channels.size} connected`
+  }
+
+  function addMsg(text, cls, sender = '') {
+    const div = document.createElement('div')
+    div.className = `msg ${cls}`
+    if (sender) {
+      const s = document.createElement('span')
+      s.className = 'sender'
+      s.textContent = sender
+      div.appendChild(s)
+    }
+    div.appendChild(document.createTextNode(text))
+    messages.appendChild(div)
+    messages.scrollTop = messages.scrollHeight
+  }
+
+  function broadcast(payload, excludeChannel = null) {
+    const raw = JSON.stringify(payload)
+    for (const ch of channels) {
+      if (ch !== excludeChannel && ch.readyState === 'open') ch.send(raw)
+    }
+  }
+
+  function bindChannel(ch) {
+    ch.onopen = () => {
+      channels.add(ch)
+      updateCount()
+      setStatus('Connected!')
+      addMsg('A peer connected!', 'sys')
+    }
+    ch.onclose = () => {
+      channels.delete(ch)
+      updateCount()
+      addMsg('A peer disconnected.', 'sys')
+    }
+    ch.onmessage = (e) => {
+      const data = JSON.parse(e.data)
+      addMsg(data.text, 'peer', data.sender)
+      broadcast(data, ch)
+    }
+  }
+
+  function gatherCode(pc, label) {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      const code = btoa(JSON.stringify(pc.localDescription))
+      outBox.value = buildShareLink(code)
+      setStatus(`${label} ready! Copy the share link and send it.`)
+    }
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) finish()
+    }
+    setTimeout(finish, 2500)
+  }
+
+  function codeFromLink(value) {
+    const trimmed = value.trim()
+    if (!trimmed) return ''
+    const url = new URL(trimmed)
+    if (!/^https?:$/i.test(url.protocol)) {
+      throw new Error('Link must start with http:// or https://')
+    }
+    const code = new URLSearchParams(url.hash.slice(1)).get('code')
+    if (!code) {
+      throw new Error('No code in share link')
+    }
+    return code
+  }
+
+  // Host creates an invite link for one friend
+  document.getElementById('host-invite').onclick = async () => {
+    setStatus('Generating invite link...')
+    const pc = new RTCPeerConnection(getRtcConfig())
+    pendingHostPC = pc
+    bindChannel(pc.createDataChannel('chat'))
+    const offer = await pc.createOffer()
+    await pc.setLocalDescription(offer)
+    gatherCode(pc, 'Invite link')
+  }
+
+  // Guest accepts invite OR Host finishes connection with reply link
+  document.getElementById('connect').onclick = async () => {
+    try {
+      const raw = codeFromLink(inBox.value)
+      if (!raw) return
+      const desc = JSON.parse(atob(raw))
+      inBox.value = ''
+
+      if (desc.type === 'offer') {
+        setStatus('Generating reply link...')
+        const pc = new RTCPeerConnection(getRtcConfig())
+        pc.ondatachannel = (e) => bindChannel(e.channel)
+        await pc.setRemoteDescription(desc)
+        const answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
+        gatherCode(pc, 'Reply link')
+      } else if (desc.type === 'answer' && pendingHostPC) {
+        await pendingHostPC.setRemoteDescription(desc)
+        pendingHostPC = null
+        outBox.value = ''
+        setStatus('Connecting...')
+      } else {
+        setStatus('No matching invite is waiting for this reply.')
       }
-      try {
-        await navigator.clipboard.writeText(outBox.value)
-      } catch {
-        outBox.select()
-        document.execCommand('copy')
-      }
-      setStatus('Share link copied! Send it to your peer.')
+    } catch (err) {
+      setStatus('Invalid share link. Paste a complete invite or reply URL.')
     }
+  }
 
-    function updateCount() {
-      countEl.textContent = `${channels.size} connected`
-    }
+  const startupCode = new URLSearchParams(window.location.hash.slice(1)).get('code')
+  if (startupCode) {
+    inBox.value = buildShareLink(startupCode)
+    setStatus('Invite link loaded. Click Accept / Connect to continue.')
+  }
 
-    function addMsg(text, cls, sender = '') {
-      const div = document.createElement('div')
-      div.className = `msg ${cls}`
-      if (sender) {
-        const s = document.createElement('span')
-        s.className = 'sender'
-        s.textContent = sender
-        div.appendChild(s)
-      }
-      div.appendChild(document.createTextNode(text))
-      messages.appendChild(div)
-      messages.scrollTop = messages.scrollHeight
-    }
+  document.getElementById('form').onsubmit = (e) => {
+    e.preventDefault()
+    const input = document.getElementById('msg')
+    const sender = document.getElementById('name').value.trim() || 'Student'
+    const payload = { sender, text: input.value }
+    broadcast(payload)
+    addMsg(input.value, 'me', `${sender} (You)`)
+    input.value = ''
+  }
+</script>
 
-    function broadcast(payload, excludeChannel = null) {
-      const raw = JSON.stringify(payload)
-      for (const ch of channels) {
-        if (ch !== excludeChannel && ch.readyState === 'open') ch.send(raw)
-      }
-    }
-
-    function bindChannel(ch) {
-      ch.onopen = () => {
-        channels.add(ch)
-        updateCount()
-        setStatus('Connected!')
-        addMsg('A peer connected!', 'sys')
-      }
-      ch.onclose = () => {
-        channels.delete(ch)
-        updateCount()
-        addMsg('A peer disconnected.', 'sys')
-      }
-      ch.onmessage = (e) => {
-        const data = JSON.parse(e.data)
-        addMsg(data.text, 'peer', data.sender)
-        broadcast(data, ch)
-      }
-    }
-
-    function gatherCode(pc, label) {
-      let done = false
-      const finish = () => {
-        if (done) return
-        done = true
-        const code = btoa(JSON.stringify(pc.localDescription))
-        outBox.value = buildShareLink(code)
-        setStatus(`${label} ready! Copy the share link and send it.`)
-      }
-      pc.onicecandidate = (e) => {
-        if (!e.candidate) finish()
-      }
-      setTimeout(finish, 800)
-    }
-
-    function codeFromLink(value) {
-      const trimmed = value.trim()
-      if (!trimmed) return ''
-      const url = new URL(trimmed)
-      if (!/^https?:$/i.test(url.protocol)) {
-        throw new Error('Link must start with http:// or https://')
-      }
-      const code = new URLSearchParams(url.hash.slice(1)).get('code')
-      if (!code) {
-        throw new Error('No code in share link')
-      }
-      return code
-    }
-
-    // Host creates an invite link for one friend
-    document.getElementById('host-invite').onclick = async () => {
-      setStatus('Generating invite link...')
-      const pc = new RTCPeerConnection({ iceServers: [] })
-      pendingHostPC = pc
-      bindChannel(pc.createDataChannel('chat'))
-      const offer = await pc.createOffer()
-      await pc.setLocalDescription(offer)
-      gatherCode(pc, 'Invite link')
-    }
-
-    // Guest accepts invite OR Host finishes connection with reply link
-    document.getElementById('connect').onclick = async () => {
-      try {
-        const raw = codeFromLink(inBox.value)
-        if (!raw) return
-        const desc = JSON.parse(atob(raw))
-        inBox.value = ''
-
-        if (desc.type === 'offer') {
-          setStatus('Generating reply link...')
-          const pc = new RTCPeerConnection({ iceServers: [] })
-          pc.ondatachannel = (e) => bindChannel(e.channel)
-          await pc.setRemoteDescription(desc)
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
-          gatherCode(pc, 'Reply link')
-        } else if (desc.type === 'answer' && pendingHostPC) {
-          await pendingHostPC.setRemoteDescription(desc)
-          pendingHostPC = null
-          outBox.value = ''
-          setStatus('Connecting...')
-        } else {
-          setStatus('No matching invite is waiting for this reply.')
-        }
-      } catch (err) {
-        setStatus('Invalid share link. Paste a complete invite or reply URL.')
-      }
-    }
-
-    // Load full share URL into the input box so only URLs are handled
-    const startupCode = new URLSearchParams(window.location.hash.slice(1)).get('code')
-    if (startupCode) {
-      inBox.value = buildShareLink(startupCode)
-      setStatus('Invite link loaded. Click Accept / Connect to continue.')
-    }
-
-    document.getElementById('form').onsubmit = (e) => {
-      e.preventDefault()
-      const input = document.getElementById('msg')
-      const sender = document.getElementById('name').value.trim() || 'Student'
-      const payload = { sender, text: input.value }
-      broadcast(payload)
-      addMsg(input.value, 'me', `${sender} (You)`)
-      input.value = ''
-    }
-  </script>
 </body>
 </html>
