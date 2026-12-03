@@ -27,14 +27,14 @@ Connections use a 3-step manual handshake between a **Host** and each **Guest**.
 #### 1. Host Creates an Invite
 
 1. Open the hosted page and enter your display name.
-2. Click **1. Host: New Invite Link** and wait ~2.5 seconds for the link to generate.
-3. Click **Copy Share Link** and send the full URL to your friend (via email, Google Doc, chat, etc.).
+2. Click **1. Host: New Invite Link** and wait ~2.5 seconds for the link to generate.(It will automatically be copied).
+3. Send the full URL to your friend (via email, Google Doc, chat, etc.).
 
 #### 2. Guest Accepts & Sends a Reply
 
 1. Open the invite link sent by the host (the code will auto-fill into the bottom box).
 2. Enter your display name and click **3. Accept / Connect**.
-3. Wait ~2.5 seconds for your **Reply link** to appear in the top box, then click **Copy Share Link** and send it back to the host.
+3. Wait ~2.5 seconds for your **Reply link** to appear in the top box, then send it back to the host.
 
 #### 3. Host Completes the Connection
 
