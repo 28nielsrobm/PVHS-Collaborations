@@ -1,258 +1,141 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chromebook P2P Group Chat</title>
+  <meta charset="UTF-8">
+  <title>WebRTC Peer Chat</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #121212; color: #f1f1f1; display: flex; flex-direction: column; height: 100vh; }
-    header { padding: 10px 16px; background: #1e1e1e; border-bottom: 1px solid #333; display: flex; justify-content: space-between; align-items: center; }
-    #panel { padding: 12px 16px; background: #181818; border-bottom: 1px solid #333; display: flex; flex-direction: column; gap: 8px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    textarea { width: 100%; height: 56px; background: #222; color: #90caf9; border: 1px solid #444; border-radius: 6px; padding: 8px; font-size: 0.75rem; resize: none; }
-    button, input { padding: 8px 12px; border-radius: 6px; border: 1px solid #444; background: #252525; color: #fff; font-size: 0.9rem; }
-    button { background: #1976d2; border: none; cursor: pointer; font-weight: 600; }
-    button:hover { background: #1e88e5; }
-    button.secondary { background: #333; }
-    #status { font-size: 0.8rem; color: #81c784; }
-    #link-help { color: #aaa; font-size: 0.78rem; }
-    #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
-    .msg { padding: 8px 12px; border-radius: 8px; max-width: 80%; word-wrap: break-word; line-height: 1.4; }
-    .me { align-self: flex-end; background: #1565c0; }
-    .peer { align-self: flex-start; background: #262626; }
-    .sys { align-self: center; color: #888; font-size: 0.8rem; }
-    .sender { font-size: 0.72rem; opacity: 0.75; display: block; margin-bottom: 2px; }
-    form { display: flex; padding: 12px; background: #1e1e1e; gap: 8px; border-top: 1px solid #333; }
-    form input { flex: 1; }
+    body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
+    #messages { border: 1px solid #ccc; height: 250px; overflow-y: auto; padding: 10px; margin: 1rem 0; border-radius: 6px; }
+    .controls { display: flex; gap: 8px; }
+    input { flex: 1; padding: 8px; }
+    button { padding: 8px 16px; cursor: pointer; }
   </style>
 </head>
 <body>
-  <header>
-    <strong>P2P Group Chat</strong>
-    <div>
-      <span id="count">0 connected</span>
-      <button class="secondary" id="toggle-btn" style="margin-left:8px;">Hide Setup</button>
-    </div>
-  </header>
-
-  <div id="panel">
-    <div class="row">
-      <input id="name" placeholder="Your name" value="Student" style="max-width:150px;" />
-      <button id="host-invite">1. Host: New Invite Link</button>
-      <button class="secondary" id="copy-link-btn">Copy Share Link</button>
-      <span id="status"></span>
-    </div>
-    <textarea id="out" readonly placeholder="Your generated invite or reply link appears here..."></textarea>
-    <span id="link-help">Only share links are used to join or reply. Links can still be long; shortening them further requires a link-shortening service.</span>
-    <div class="row">
-      <textarea id="in" style="flex:1;" placeholder="2. Paste a friend's invite or reply link here..."></textarea>
-      <button id="connect">3. Accept / Connect</button>
-    </div>
+  <h2>WebRTC Direct Chat</h2>
+  <div class="controls">
+    <input id="roomInput" placeholder="Enter shared room name (e.g. room1)" value="room1">
+    <button id="joinBtn" onclick="joinRoom()">Connect via Bridge</button>
   </div>
+  <p>Status: <strong id="status">Idle</strong></p>
 
   <div id="messages"></div>
 
-  <form id="form">
-    <input id="msg" placeholder="Type a message..." autocomplete="off" required />
-    <button type="submit">Send</button>
-  </form>
+  <div class="controls">
+    <input id="msgInput" placeholder="Type a message..." disabled onkeypress="if(event.key==='Enter') sendMsg()">
+    <button id="sendBtn" onclick="sendMsg()" disabled>Send</button>
+  </div>
 
-<script>
-  const channels = new Set()
-  let pendingHostPC = null
-  const outBox = document.getElementById('out')
-  const inBox = document.getElementById('in')
-  const messages = document.getElementById('messages')
-  const countEl = document.getElementById('count')
-  const panel = document.getElementById('panel')
-  const statusEl = document.getElementById('status')
+  <script>
+    // MUST match the prefix in bridge.html
+    const APP_PREFIX = "my-unique-webrtc-bridge-98234";
+    const myId = "peer-" + Math.random().toString(36).substring(2, 8);
+    let mqttClient, pc, dataChannel, currentRoom, targetPeer;
 
-  function getRtcConfig() {
-    const host = ['stun', 'l', 'google', 'com'].join('.')
-    return {
-      iceServers: [{ urls: 'stun:' + host + ':19302' }]
+    // Add free TURN credentials here later if needed for strict corporate/mobile firewalls
+    const rtcConfig = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" }
+      ]
+    };
+
+    function setStatus(text) {
+      document.getElementById("status").textContent = text;
     }
-  }
 
-  function setStatus(txt) {
-    statusEl.textContent = txt
-  }
+    function appendMsg(sender, text) {
+      const box = document.getElementById("messages");
+      box.innerHTML += `<div><strong>${sender}:</strong> ${text}</div>`;
+      box.scrollTop = box.scrollHeight;
+    }
 
-  function buildShareLink(code) {
-    const shareUrl = new URL(window.location.href)
-    shareUrl.hash = new URLSearchParams({ code }).toString()
-    return shareUrl.toString()
-  }
+    function joinRoom() {
+      currentRoom = document.getElementById("roomInput").value.trim();
+      if (!currentRoom) return;
 
-  async function copyOutputLink(successMessage) {
-    if (!outBox.value) return false
-    try {
-      await navigator.clipboard.writeText(outBox.value)
-      setStatus(successMessage)
-      return true
-    } catch {
-      try {
-        outBox.focus()
-        outBox.select()
-        const ok = document.execCommand('copy')
-        window.getSelection()?.removeAllRanges()
-        if (ok) {
-          setStatus(successMessage)
-          return true
+      document.getElementById("joinBtn").disabled = true;
+      setStatus("Connecting to Bridge...");
+
+      mqttClient = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
+
+      mqttClient.on("connect", () => {
+        // Listen for direct instructions from bridge.html
+        mqttClient.subscribe(`${APP_PREFIX}/${currentRoom}/direct/${myId}`);
+        // Announce presence to bridge.html
+        mqttClient.publish(`${APP_PREFIX}/${currentRoom}/join`, JSON.stringify({ peerId: myId }));
+        setStatus("Waiting for second peer...");
+      });
+
+      mqttClient.on("message", async (topic, payload) => {
+        const msg = JSON.parse(payload.toString());
+
+        if (msg.type === "paired") {
+          targetPeer = msg.targetPeer;
+          setStatus(`Paired with ${targetPeer}. Handshaking...`);
+          initWebRTC(msg.role === "caller");
+        } else if (msg.signalType === "offer") {
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignal("answer", { sdp: pc.localDescription });
+        } else if (msg.signalType === "answer") {
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        } else if (msg.signalType === "candidate") {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         }
-      } catch {}
+      });
     }
-    return false
-  }
 
-  document.getElementById('toggle-btn').onclick = (e) => {
-    const hidden = panel.style.display === 'none'
-    panel.style.display = hidden ? 'flex' : 'none'
-    e.target.textContent = hidden ? 'Hide Setup' : 'Show Setup'
-  }
-
-  document.getElementById('copy-link-btn').onclick = async () => {
-    if (!outBox.value) {
-      setStatus('Generate a link first.')
-      return
+    function sendSignal(signalType, data) {
+      mqttClient.publish(`${APP_PREFIX}/${currentRoom}/signal`, JSON.stringify({
+        from: myId,
+        to: targetPeer,
+        signalType,
+        ...data
+      }));
     }
-    const copied = await copyOutputLink('Share link copied! Send it to your peer.')
-    if (!copied) setStatus('Could not auto-copy. Please copy the link manually.')
-  }
 
-  function updateCount() {
-    countEl.textContent = `${channels.size} connected`
-  }
+    async function initWebRTC(isCaller) {
+      pc = new RTCPeerConnection(rtcConfig);
 
-  function addMsg(text, cls, sender = '') {
-    const div = document.createElement('div')
-    div.className = `msg ${cls}`
-    if (sender) {
-      const s = document.createElement('span')
-      s.className = 'sender'
-      s.textContent = sender
-      div.appendChild(s)
-    }
-    div.appendChild(document.createTextNode(text))
-    messages.appendChild(div)
-    messages.scrollTop = messages.scrollHeight
-  }
+      pc.onicecandidate = (e) => {
+        if (e.candidate) sendSignal("candidate", { candidate: e.candidate });
+      };
 
-  function broadcast(payload, excludeChannel = null) {
-    const raw = JSON.stringify(payload)
-    for (const ch of channels) {
-      if (ch !== excludeChannel && ch.readyState === 'open') ch.send(raw)
-    }
-  }
-
-  function bindChannel(ch) {
-    ch.onopen = () => {
-      channels.add(ch)
-      updateCount()
-      setStatus('Connected!')
-      addMsg('A peer connected!', 'sys')
-    }
-    ch.onclose = () => {
-      channels.delete(ch)
-      updateCount()
-      addMsg('A peer disconnected.', 'sys')
-    }
-    ch.onmessage = (e) => {
-      const data = JSON.parse(e.data)
-      addMsg(data.text, 'peer', data.sender)
-      broadcast(data, ch)
-    }
-  }
-
-  function gatherCode(pc, label) {
-    let done = false
-    const finish = async () => {
-      if (done) return
-      done = true
-      const code = btoa(JSON.stringify(pc.localDescription))
-      outBox.value = buildShareLink(code)
-      const copied = await copyOutputLink(`${label} ready & copied to clipboard! Send it to your peer.`)
-      if (!copied) {
-        setStatus(`${label} ready! Click "Copy Share Link" to copy it.`)
-      }
-    }
-    pc.onicecandidate = (e) => {
-      if (!e.candidate) finish()
-    }
-    setTimeout(finish, 2500)
-  }
-
-  function codeFromLink(value) {
-    const trimmed = value.trim()
-    if (!trimmed) return ''
-    const url = new URL(trimmed)
-    if (!/^https?:$/i.test(url.protocol)) {
-      throw new Error('Link must start with http:// or https://')
-    }
-    const code = new URLSearchParams(url.hash.slice(1)).get('code')
-    if (!code) {
-      throw new Error('No code in share link')
-    }
-    return code
-  }
-
-  // Host creates an invite link for one friend
-  document.getElementById('host-invite').onclick = async () => {
-    setStatus('Generating invite link...')
-    const pc = new RTCPeerConnection(getRtcConfig())
-    pendingHostPC = pc
-    bindChannel(pc.createDataChannel('chat'))
-    const offer = await pc.createOffer()
-    await pc.setLocalDescription(offer)
-    gatherCode(pc, 'Invite link')
-  }
-
-  // Guest accepts invite OR Host finishes connection with reply link
-  document.getElementById('connect').onclick = async () => {
-    try {
-      const raw = codeFromLink(inBox.value)
-      if (!raw) return
-      const desc = JSON.parse(atob(raw))
-      inBox.value = ''
-
-      if (desc.type === 'offer') {
-        setStatus('Generating reply link...')
-        const pc = new RTCPeerConnection(getRtcConfig())
-        pc.ondatachannel = (e) => bindChannel(e.channel)
-        await pc.setRemoteDescription(desc)
-        const answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-        gatherCode(pc, 'Reply link')
-      } else if (desc.type === 'answer' && pendingHostPC) {
-        await pendingHostPC.setRemoteDescription(desc)
-        pendingHostPC = null
-        outBox.value = ''
-        setStatus('Connecting...')
+      if (isCaller) {
+        dataChannel = pc.createDataChannel("chat");
+        setupDataChannel();
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignal("offer", { sdp: pc.localDescription });
       } else {
-        setStatus('No matching invite is waiting for this reply.')
+        pc.ondatachannel = (e) => {
+          dataChannel = e.channel;
+          setupDataChannel();
+        };
       }
-    } catch (err) {
-      setStatus('Invalid share link. Paste a complete invite or reply URL.')
     }
-  }
 
-  const startupCode = new URLSearchParams(window.location.hash.slice(1)).get('code')
-  if (startupCode) {
-    inBox.value = buildShareLink(startupCode)
-    setStatus('Invite link loaded. Click Accept / Connect to continue.')
-  }
+    function setupDataChannel() {
+      dataChannel.onopen = () => {
+        setStatus("Connected Peer-to-Peer! (Direct)");
+        document.getElementById("msgInput").disabled = false;
+        document.getElementById("sendBtn").disabled = false;
+        // Bridge is no longer needed once WebRTC is open
+        mqttClient.end();
+      };
+      dataChannel.onmessage = (e) => appendMsg("Peer", e.data);
+      dataChannel.onclose = () => setStatus("Disconnected");
+    }
 
-  document.getElementById('form').onsubmit = (e) => {
-    e.preventDefault()
-    const input = document.getElementById('msg')
-    const sender = document.getElementById('name').value.trim() || 'Student'
-    const payload = { sender, text: input.value }
-    broadcast(payload)
-    addMsg(input.value, 'me', `${sender} (You)`)
-    input.value = ''
-  }
-</script>
-
+    function sendMsg() {
+      const input = document.getElementById("msgInput");
+      if (!input.value.trim() || !dataChannel) return;
+      dataChannel.send(input.value);
+      appendMsg("You", input.value);
+      input.value = "";
+    }
+  </script>
 </body>
 </html>
