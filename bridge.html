@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>WebRTC Matchmaking Bridge</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 2rem auto; padding: 0 1rem; }
+    #log { background: #111; color: #0f0; padding: 1rem; height: 350px; overflow-y: auto; font-family: monospace; font-size: 13px; border-radius: 6px; }
+    .status { font-weight: bold; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <h2>WebRTC Signaling Bridge</h2>
+  <div class="status">Broker Status: <span id="status">Connecting...</span></div>
+  <p>Keep this tab open. When two clients enter the same Room ID, this bridge will automatically pair them and relay their WebRTC handshake.</p>
+  <div id="log"></div>
+
+  <script>
+    // Change this prefix to something unique so other public MQTT users don't collide with your app
+    const APP_PREFIX = "my-unique-webrtc-bridge-98234";
+    const client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
+
+    // Track waiting peers per room: { roomName: [peerId1, peerId2] }
+    const rooms = {};
+
+    function log(msg) {
+      const box = document.getElementById("log");
+      box.innerHTML += `[${new Date().toLocaleTimeString()}] ${msg}<br>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    client.on("connect", () => {
+      document.getElementById("status").textContent = "Online & Ready";
+      document.getElementById("status").style.color = "green";
+      // Subscribe to all room join requests and signaling messages
+      client.subscribe(`${APP_PREFIX}/+/join`);
+      client.subscribe(`${APP_PREFIX}/+/signal`);
+      log("Bridge listening for incoming hosts...");
+    });
+
+    client.on("message", (topic, payload) => {
+      const parts = topic.split("/");
+      const room = parts[1];
+      const action = parts[2];
+      const data = JSON.parse(payload.toString());
+
+      if (action === "join") {
+        if (!rooms[room]) rooms[room] = [];
+        if (!rooms[room].includes(data.peerId)) {
+          rooms[room].push(data.peerId);
+          log(`Room [${room}]: Peer ${data.peerId} joined (${rooms[room].length}/2)`);
+        }
+
+        // Once 2 peers are in the room, pair them and tell Peer 1 to create the WebRTC Offer
+        if (rooms[room].length === 2) {
+          const [peer1, peer2] = rooms[room];
+          log(`Room [${room}]: Pairing ${peer1} (Caller) <-> ${peer2} (Callee)`);
+
+          client.publish(`${APP_PREFIX}/${room}/direct/${peer1}`, JSON.stringify({
+            type: "paired",
+            role: "caller",
+            targetPeer: peer2
+          }));
+
+          client.publish(`${APP_PREFIX}/${room}/direct/${peer2}`, JSON.stringify({
+            type: "paired",
+            role: "callee",
+            targetPeer: peer1
+          }));
+
+          // Reset room slot for future pairs
+          delete rooms[room];
+        }
+      }
+
+      if (action === "signal") {
+        // Forward SDP offers, answers, and ICE candidates strictly to the intended target peer
+        log(`Room [${room}]: Relaying ${data.signalType} from ${data.from} -> ${data.to}`);
+        client.publish(`${APP_PREFIX}/${room}/direct/${data.to}`, JSON.stringify(data));
+      }
+    });
+  </script>
+</body>
+</html>
