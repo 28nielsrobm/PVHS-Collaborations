@@ -126,11 +126,14 @@
       return "room-" + Math.random().toString(36).slice(2, 12);
     }
 
-    function publishPresence(kind) {
-      if (!client || !client.connected) return;
+    function publishPresence(kind, callback) {
+      if (!client || !client.connected) {
+        if (callback) callback();
+        return;
+      }
       client.publish(`${APP_PREFIX}/${room}/presence`, JSON.stringify({
         kind, id: myId, name: myName, time: Date.now()
-      }), { qos: 0, retain: false });
+      }), { qos: 0, retain: false }, callback);
     }
 
     function joinChat() {
@@ -205,6 +208,8 @@
         try { data = JSON.parse(payload.toString()); } catch { return; }
         if (topic === `${APP_PREFIX}/${room}/chat`) {
           if (data && typeof data.name === "string" && typeof data.text === "string") {
+            // MQTT delivers published messages back to their sender; we already displayed this locally.
+            if (data.id === myId) return;
             const safeName = data.name.slice(0, 24);
             const safeText = data.text.slice(0, 500);
             addLine(`${safeName}: ${safeText}`);
@@ -215,7 +220,8 @@
           if (data.kind === "left") {
             const old = participants.get(data.id);
             participants.delete(data.id);
-            if (old && data.id !== myId) addLine(`${old.name} left.`, "system");
+            const name = old?.name || (typeof data.name === "string" ? data.name.slice(0, 24) : "Someone");
+            if (data.id !== myId) addLine(`${name} left.`, "system");
           } else if (data.kind === "here" && typeof data.name === "string") {
             const wasKnown = participants.has(data.id);
             participants.set(data.id, { name: data.name.slice(0, 24), seen: Date.now() });
@@ -238,10 +244,10 @@
       event.preventDefault();
       const text = msgInput.value.trim();
       if (!text || !client || !client.connected) return;
-      client.publish(`${APP_PREFIX}/${room}/chat`, JSON.stringify({ name: myName, text }), { qos: 0, retain: false }, error => {
+      client.publish(`${APP_PREFIX}/${room}/chat`, JSON.stringify({ id: myId, name: myName, text }), { qos: 0, retain: false }, error => {
         if (error) setStatus("Message did not send. Check your connection.");
       });
-      // Show immediately; this browser's own publish is normally delivered back via its subscription too.
+      // Display once locally; incoming MQTT echo is ignored by checking id above.
       addLine(`${myName}: ${text}`);
       msgInput.value = "";
       msgInput.focus();
@@ -267,9 +273,23 @@
     }
 
     function leaveChat() {
-      if (client && client.connected) publishPresence("left");
-      resetConnection("You left the chat.");
-      addLine("You left the room.", "system");
+      leaveBtn.disabled = true;
+      msgInput.disabled = true;
+      sendBtn.disabled = true;
+      setStatus("Leaving chat…");
+      let finished = false;
+      const finishLeaving = () => {
+        if (finished) return;
+        finished = true;
+        resetConnection("You left the chat.");
+        addLine("You left the room.", "system");
+      };
+      // Give MQTT a chance to send the departure notice before closing the connection.
+      const fallback = setTimeout(finishLeaving, 1200);
+      publishPresence("left", () => {
+        clearTimeout(fallback);
+        finishLeaving();
+      });
     }
 
     joinBtn.addEventListener("click", joinChat);
