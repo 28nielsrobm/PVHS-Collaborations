@@ -183,6 +183,8 @@
             return;
           }
           setStatus(`Connected to “${room}”`);
+          msgInput.disabled = false;
+          sendBtn.disabled = false;
           addLine("You joined the room. Messages are not saved for people who join later.", "system");
           publishPresence("here");
           clearInterval(heartbeatTimer);
